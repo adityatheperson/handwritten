@@ -1,0 +1,33 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Testing & coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Datasets, checkpoints, logs, and generated outputs
+datasets/
+checkpoints/
+logs/
+outputs/
+
+# OS / IDE files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Machine-specific agent settings and generated design artifacts
+.codex/
+.impeccable/mocks/
+.impeccable/review/
+.impeccable/config.local.json

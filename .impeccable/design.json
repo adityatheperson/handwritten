@@ -1,0 +1,150 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-13T22:25:00Z",
+  "title": "Design System: Bowhead Paper Studio",
+  "extensions": {
+    "colorMeta": {
+      "primary": {
+        "role": "primary",
+        "displayName": "Cobalt Datum",
+        "canonical": "#2563EB",
+        "tonalRamp": ["#1E3A8A", "#1E40AF", "#1D4ED8", "#2563EB", "#3B82F6", "#60A5FA", "#93C5FD", "#EFF6FF"]
+      },
+      "stage-ground": {
+        "role": "neutral",
+        "displayName": "Drafting Stage Slate",
+        "canonical": "#F1F5F9",
+        "tonalRamp": ["#0F172A", "#1E293B", "#334155", "#475569", "#64748B", "#94A3B8", "#E2E8F0", "#F1F5F9"]
+      },
+      "ledger-ground": {
+        "role": "neutral",
+        "displayName": "Ledger White",
+        "canonical": "#FFFFFF",
+        "tonalRamp": ["#1E293B", "#334155", "#64748B", "#94A3B8", "#CBD5E1", "#E2E8F0", "#F8FAFC", "#FFFFFF"]
+      },
+      "ink-primary": {
+        "role": "neutral",
+        "displayName": "Deep Slate Ink",
+        "canonical": "#0F172A",
+        "tonalRamp": ["#020617", "#0F172A", "#1E293B", "#334155", "#475569", "#64748B", "#94A3B8", "#E2E8F0"]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Studio header plate title."
+      },
+      "title": {
+        "displayName": "Control Section Title",
+        "purpose": "Section headings inside the left control ledger."
+      },
+      "body": {
+        "displayName": "Manuscript Body",
+        "purpose": "Multi-line passage editor input."
+      },
+      "label": {
+        "displayName": "Tabular Telemetry Label",
+        "purpose": "Datum bar readouts, pitch tags, and 2x2 calibration matrix headers."
+      }
+    },
+    "shadows": [
+      {
+        "name": "stationery-sheet-elevation",
+        "value": "0 20px 44px rgba(15, 23, 42, 0.12)",
+        "purpose": "Lifts the baseline-indexed paper survey frame off the #F1F5F9 drafting stage."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out-expo",
+        "value": "cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "140ms state transitions on stationery stock pills and ink formulation chips."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "desktop-split",
+        "value": "1160px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Inscribe Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary action button that synthesizes CVAE handwriting onto the selected preset paper sheet.",
+      "html": "<button class=\"ds-btn-inscribe\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 19l7-7 3 3-7 7-3-3z\"></path><path d=\"M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z\"></path></svg><span>Inscribe onto Paper Sheet</span></button>",
+      "css": ".ds-btn-inscribe { background: #2563EB; color: #FFFFFF; border: none; border-radius: 6px; padding: 13px 16px; font-size: 14px; font-weight: 600; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1); } .ds-btn-inscribe:hover { background: #1D4ED8; } .ds-btn-inscribe:focus-visible { outline: 2px solid #2563EB; outline-offset: 2px; }"
+    },
+    {
+      "name": "Stationery Stock Pill",
+      "kind": "chip",
+      "refersTo": "stock-pill",
+      "description": "Preset paper substrate selector pill.",
+      "html": "<button class=\"ds-stock-pill\">College Ruled</button>",
+      "css": ".ds-stock-pill { background: #F8FAFC; color: #0F172A; border: 1px solid #CBD5E1; border-radius: 6px; padding: 8px 10px; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), border-color 140ms cubic-bezier(0.22, 1, 0.36, 1); } .ds-stock-pill:hover { background: #EFF6FF; border-color: #2563EB; } .ds-stock-pill:focus-visible { outline: 2px solid #2563EB; outline-offset: 2px; }"
+    },
+    {
+      "name": "Active Stationery Stock Pill",
+      "kind": "chip",
+      "refersTo": "stock-pill-active",
+      "description": "Selected preset paper substrate pill in solid Cobalt Datum.",
+      "html": "<button class=\"ds-stock-pill-active\">College Ruled</button>",
+      "css": ".ds-stock-pill-active { background: #2563EB; color: #FFFFFF; border: 1px solid #2563EB; border-radius: 6px; padding: 8px 10px; font-size: 12.5px; font-weight: 600; cursor: pointer; } .ds-stock-pill-active:focus-visible { outline: 2px solid #2563EB; outline-offset: 2px; }"
+    },
+    {
+      "name": "Manuscript Passage Field",
+      "kind": "input",
+      "refersTo": "body",
+      "description": "Multi-line monospace text input for the passage to be written onto the preset paper.",
+      "html": "<textarea class=\"ds-passage-input\" rows=\"4\">Field Observation Note 2026</textarea>",
+      "css": ".ds-passage-input { width: 100%; background: #F8FAFC; color: #0F172A; border: 1px solid #CBD5E1; border-radius: 6px; padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; line-height: 1.5; caret-color: #2563EB; } .ds-passage-input:focus-visible { outline: 2px solid #2563EB; outline-offset: 2px; }"
+    },
+    {
+      "name": "Ink Formulation Chip",
+      "kind": "chip",
+      "refersTo": "stock-pill",
+      "description": "Pen pigment selector with live color dot indicator.",
+      "html": "<button class=\"ds-ink-chip\"><span class=\"ds-ink-dot\"></span><span>Blue</span></button>",
+      "css": ".ds-ink-chip { background: #2563EB; color: #FFFFFF; border: 1px solid #2563EB; border-radius: 6px; padding: 7px 10px; font-size: 11.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; } .ds-ink-dot { width: 9px; height: 9px; border-radius: 50%; background: #1B3B6F; border: 1px solid rgba(255,255,255,0.6); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Calibrated Survey Workbench",
+    "overview": "Bowhead Paper Studio merges the structural discipline of a cartographic survey folio—a left calibration ledger paired with a baseline-indexed specimen sheet—with the daylight clarity of a modern studio workbench. The visual system separates deterministic stationery geometry from generative CVAE handwriting: the control rail uses crisp tabular-numeral matrices and unmodulated cobalt state pills, while the drafting stage frames the ruled paper sheet as a physical artifact flanked by a numbered baseline gutter (01–16).",
+    "keyCharacteristics": [
+      "Fixed-scale 420px / 1fr ledger-and-stage split divided by a 2px solid #2563EB datum line.",
+      "Numbered baseline index gutter (01–16) registered pixel-for-pixel to the paper sheet's horizontal rulings.",
+      "2x2 tabular calibration matrix (TEMP: 0.45, CONSISTENCY: 0.85, WRITER SEED, KERNING) using tabular-nums.",
+      "Four real ink pigment formulations composited via alpha transparency directly over the preset paper rulings."
+    ],
+    "rules": [
+      {
+        "name": "The Datum Boundary Rule",
+        "body": "The 2px solid #2563EB vertical rule appears only twice across the entire screen: between the left control ledger and the stage, and between the baseline index gutter and the paper sheet.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Telemetry Rule",
+        "body": "Every numeric readout, seed badge, line counter, and gutter index must declare font-variant-numeric: tabular-nums.",
+        "section": "typography"
+      },
+      {
+        "name": "The Single-Elevation Rule",
+        "body": "Never combine a 1px border with a drop shadow on the same container; the control rail uses borders, and the paper frame uses a soft offset shadow.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do keep paper templates (college_ruled, graph_paper, dot_grid, legal_pad, archival_blank) 100% deterministic and geometric so rulings never shift across renders.",
+      "Do default the CVAE sampling temperature to 0.45 and writer hand consistency to 0.85 for legible, single-writer cohesion.",
+      "Do align every line of synthesized glyphs and baseline gutter numbers (01–16) to the exact 92px Retina line pitch (40.77px logical CSS pitch)."
+    ],
+    "donts": [
+      "Don't place kickers, eyebrows, or 01 / 02 / 03 section numbers above control headings in the sidebar.",
+      "Don't clip words mid-token at the right paper margin; always measure rendered word pixel widths and wrap whole words to the next ruled baseline.",
+      "Don't add drop shadows to sidebar cards or combine borders with wide soft shadows on the same element."
+    ]
+  }
+}
