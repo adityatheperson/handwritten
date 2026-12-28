@@ -22,6 +22,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from config import PathConfig
 from data.human_font_dataset import _render_canonical_glyph_28x28, ensure_handwriting_fonts
+from inference.anchors import Anchor, match_anchors
 from inference.generator import DigitGenerator
 from inference.ink import paint_ink
 from inference.recognizer import DigitRecognizer
@@ -302,12 +303,15 @@ def _typographic_metrics(
     if not ch.islower():
         return cap_height, 0
     if ch in ASCENDER_LOWERCASE:
-        return int(round(cap_height * 0.96)), 0
+        return int(round(cap_height * 0.90)), 0
     if ch in HALF_ASCENDER_LOWERCASE:
         return int(round(cap_height * min(0.86, x_height_ratio + 0.18))), 0
     if ch in DESCENDER_LOWERCASE:
         desc_drop = int(round(cap_height * 0.25))
         total_h = int(round(cap_height * x_height_ratio)) + desc_drop
+        if ch == "j":
+            total_h += round(cap_height * 0.14)
+        total_h = min(total_h, round(cap_height * 0.91))
         return total_h, desc_drop
     return int(round(cap_height * x_height_ratio)), 0
 
@@ -490,7 +494,7 @@ def _normalize_glyph_with_uniform_nib(
         skeleton[top - gap, np.clip(col, 0, skeleton.shape[1] - 1)] = True
 
     out_np = paint_ink(
-        skeleton, density, profile.nib_radius, prune_spurs=ch in "MWNVvw"
+        skeleton, density, profile.nib_radius, prune_spurs=ch in "MWNVvw", target_height=target_h
     )
     active_r, active_c = np.where(out_np > 0.04)
     if active_r.size > 0 and active_c.size > 0:
@@ -564,6 +568,7 @@ def render_handwritten_paper(
     recognizer: DigitRecognizer | None = None,
     best_of_k: int = 2,
     output_path: str | Path | None = None,
+    anchors: list[Anchor] | None = None,
 ) -> RenderedPaperResult:
     """Synthesize multi-line handwritten text with distinct per-seed writer personalities
     and a consistent pen nib across the document.
@@ -633,11 +638,12 @@ def render_handwritten_paper(
         dtype=torch.long,
     )
 
-    # Construct per-character writer anchor latents in the CVAE's 32-D latent space:
-    # - If user drew a reference character (base_z is not None), anchor around base_z.
-    # - Otherwise, if encoded writer latent bank is available, anchor to this seed's
-    #   blended human writer manifold (w1, w2) + a seed-specific global latent shift!
-    if base_z is not None:
+    if anchors:
+        table, lean, width = match_anchors(generator, anchors, writer_bank)
+        char_anchor_z = table[class_labels]
+        profile.slant_shear = 0.22 * profile.slant_shear + lean
+        profile.width_scale = (1 + 0.25 * (profile.width_scale - 1)) * float(np.exp(width))
+    elif base_z is not None:
         char_anchor_z = base_z.detach().cpu().float().view(1, -1).repeat(total_glyphs, 1)
     elif writer_bank is not None:
         w1_latents = writer_bank[profile.primary_writer_idx, class_labels]  # (N, 32)
@@ -701,7 +707,7 @@ def render_handwritten_paper(
                 # Vary the input geometry before tracing to preserve the writer's nib.
                 local = replace(
                     profile,
-                    cap_height_px=round(profile.cap_height_px * (1 + 0.048 * height)),
+                    cap_height_px=profile.cap_height_px + round(np.clip(height, -1, 1)),
                     slant_shear=profile.slant_shear + 0.045 * tilt,
                     width_scale=profile.width_scale * (1 + 0.052 * width),
                 )
@@ -714,7 +720,7 @@ def render_handwritten_paper(
                 cropped, descender = _synthesize_punctuation_glyph(
                     ch, profile.cap_height_px, profile.nib_radius
                 )
-            bottom = descender + round(drift * (1.4 + profile.baseline_wave_px))
+            bottom = descender + round(np.clip(drift * profile.baseline_wave_px, -1, 1))
             current_word.append(Glyph(ch, cropped, bottom, pace))
 
         if current_word:

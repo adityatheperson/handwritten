@@ -53,3 +53,25 @@ def test_spur_removal_preserves_the_main_stroke() -> None:
     path, = _trace(mask, prune_spurs=True)
     assert len(path) == 18
     assert (path[:, 1] == 12).all()
+
+
+@pytest.mark.parametrize("size", [38, 52, 72])
+def test_visible_lowercase_height_stays_below_capitals(size: int) -> None:
+    """Even the tallest lowercase variation must fit below the shortest capital."""
+    from dataclasses import replace
+
+    profile = _build_writer_profile(seed=42, base_font_size=size)
+    glyph = torch.zeros(28, 28)
+    glyph[4:24, 17:20] = 1
+    glyph[12:24, 8:11] = 1
+    glyph[12:15, 8:20] = glyph[21:24, 8:20] = 1
+
+    def height(ch: str, delta: int) -> int:
+        local = replace(profile, cap_height_px=profile.cap_height_px + delta)
+        ink, _ = _normalize_glyph_with_uniform_nib(glyph, ch, local)
+        return int(np.ptp(np.flatnonzero(ink.max(axis=1) > 0.5))) + 1
+
+    capital = height("A", -1)
+    assert abs(capital - (profile.cap_height_px - 1)) <= 1
+    assert all(height(ch, 1) < capital for ch in "abdfghijklpqty")
+    assert height("a", 1) < height("d", 1)

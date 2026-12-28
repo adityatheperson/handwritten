@@ -98,7 +98,7 @@ def _curve(path: np.ndarray) -> np.ndarray:
     if len(path) == 2:
         return np.linspace(*path, 7)
     if len(path) == 1:
-        return path
+        return path.copy()
     closed = np.array_equal(path[0], path[-1])
     distance = np.r_[0, np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))]
     n = max(6 if closed else 2, round(distance[-1] / 3.6))
@@ -116,18 +116,30 @@ def _curve(path: np.ndarray) -> np.ndarray:
 
 
 def paint_ink(
-    mask: np.ndarray, density: np.ndarray, radius: float, *, prune_spurs: bool = False
+    mask: np.ndarray, density: np.ndarray, radius: float, *,
+    prune_spurs: bool = False, target_height: int | None = None,
 ) -> np.ndarray:
     """Sweep a round nib at 4x resolution, easing pressure near free tips."""
     paths = _trace(mask, prune_spurs)
     _repair(paths, density, radius)
     ends = Counter(tuple(p[k]) for p in paths for k in (0, -1))
     h, w = mask.shape
+    curves = [_curve(path) for path in paths]
+    if target_height is not None and curves:
+        # Thinning and curve fitting shorten different letters by different
+        # amounts. Fit the finished centerlines, leaving room for the nib.
+        low = min(curve[:, 1].min() for curve in curves)
+        high = max(curve[:, 1].max() for curve in curves)
+        if high > low:
+            span = max(1.0, target_height - 2 * radius)
+            h = max(h, target_height + 8)
+            for curve in curves:
+                curve[:, 1] = (curve[:, 1] - low) * (span / (high - low)) + (h - 1 - span) / 2
+
     scale = 4
     canvas = Image.new("L", (w * scale, h * scale))
     draw = ImageDraw.Draw(canvas)
-    for path in paths:
-        curve = _curve(path)
+    for path, curve in zip(paths, curves):
         arc = np.r_[0, np.cumsum(np.linalg.norm(np.diff(curve, axis=0), axis=1))]
         pressure = np.ones_like(arc)
         for k, d in ((0, arc), (-1, arc[-1] - arc)):

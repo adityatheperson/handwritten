@@ -24,6 +24,8 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from config import ClassifierConfig, CVAEConfig, PathConfig
+from data.preprocessing import preprocess_digit_image
+from inference.anchors import Anchor
 from inference.generator import DigitGenerator
 from inference.paper_renderer import (
     INK_FORMULATIONS,
@@ -31,7 +33,13 @@ from inference.paper_renderer import (
     render_handwritten_paper,
 )
 from inference.recognizer import DigitRecognizer
-from utils.charmap import index_to_char
+from utils.charmap import char_to_index
+
+
+class Drawing(BaseModel):
+    image: str
+    slot: int | None = Field(default=None, ge=1, le=3)
+    character: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9]$")
 
 
 class PaperRenderRequest(BaseModel):
@@ -55,6 +63,7 @@ class PaperRenderRequest(BaseModel):
     font_size_px: int = Field(default=52, ge=38, le=72)
     seed: int | None = Field(default=42)
     style_image_data_url: str | None = Field(default=None)
+    drawings: list[Drawing] = Field(default_factory=list, max_length=3)
 
 
 class PaperStudioService:
@@ -434,42 +443,36 @@ PAPER_STUDIO_HTML = """<!DOCTYPE html>
 
   .anchor-body {
     margin-top: 10px;
-    display: flex;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 10px;
-    align-items: center;
   }
-
-  #styleCanvas {
-    width: 84px;
-    height: 84px;
-    background: #FFFFFF;
-    border: 1px solid var(--border-strong);
-    border-radius: 4px;
-    cursor: crosshair;
-    touch-action: none;
-    flex-shrink: 0;
-  }
-
-  .anchor-info {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    font-size: 11.5px;
+  .anchor-help {
+    margin: 10px 0 0;
     color: var(--ink-secondary);
+    font-size: 12px;
+    line-height: 1.45;
   }
-
-  .clear-anchor-btn {
-    align-self: flex-start;
-    appearance: none;
+  .sample { display: grid; gap: 5px; min-width: 0; }
+  .sample canvas, .sample input {
+    width: 100%;
+    min-width: 0;
+    background: white;
     border: 1px solid var(--border-strong);
-    background: #FFFFFF;
-    color: var(--ink-primary);
-    padding: 4px 8px;
     border-radius: 4px;
-    font-size: 11px;
-    font-weight: 600;
+  }
+  .sample canvas { aspect-ratio: 1; cursor: crosshair; touch-action: none; }
+  .sample input { padding: 5px; text-align: center; font-size: 14px; }
+  .sample input::placeholder { color: var(--ink-muted); opacity: 1; }
+  .sample button {
+    background: transparent;
+    color: var(--primary, #2563EB);
+    padding: 4px;
+    font-size: 12px;
+    border: 0;
     cursor: pointer;
   }
+  .sample button:disabled { color: var(--ink-muted); cursor: default; }
 
   .error-banner {
     display: none;
@@ -743,16 +746,11 @@ Because the paper substrate is an exact geometric preset, switching writer seeds
 
       <details class="anchor-drawer">
         <summary>
-          <span>Optional: Draw 1 Character to Anchor Writer Style</span>
-          <span id="anchorStatusLabel" class="meta-readout">Seed Mode</span>
+          <span>Handwriting samples</span>
+          <span id="anchorStatusLabel" class="meta-readout" aria-live="polite">Seed mode</span>
         </summary>
-        <div class="anchor-body">
-          <canvas id="styleCanvas" width="140" height="140" aria-label="Reference handwriting style sketchpad"></canvas>
-          <div class="anchor-info">
-            <p>Draw a single letter or digit. The CVAE encoder extracts its latent style vector to anchor the sheet.</p>
-            <button type="button" id="clearAnchorBtn" class="clear-anchor-btn">Clear Reference Glyph</button>
-          </div>
-        </div>
+        <p class="anchor-help">Draw one letter or digit per box. Try a, d and m. Correct any misread character below its drawing.</p>
+        <div class="anchor-body" id="samples"></div>
       </details>
 
       <div id="errorBanner" class="error-banner" role="alert"></div>
@@ -805,7 +803,8 @@ Because the paper substrate is an exact geometric preset, switching writer seeds
 
     let activePaper = 'college_ruled';
     let activeInk = 'ballpoint_blue';
-    let hasDrawnAnchor = false;
+    let revision = 0;
+    let pendingStroke;
 
     // Paper stock pills
     document.querySelectorAll('.stock-pill').forEach((btn) => {
@@ -867,59 +866,79 @@ Because the paper substrate is an exact geometric preset, switching writer seeds
       renderPaperSheet();
     });
 
-    // Reference Style Canvas
-    const canvas = document.getElementById('styleCanvas');
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.strokeStyle = '#0F172A';
-    ctx.lineWidth = 10;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    let drawing = false;
-    function getPos(e) {
-      const rect = canvas.getBoundingClientRect();
-      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
-      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
-      return {
-        x: (clientX - rect.left) * (canvas.width / rect.width),
-        y: (clientY - rect.top) * (canvas.height / rect.height)
-      };
-    }
-
-    canvas.addEventListener('pointerdown', (e) => {
-      drawing = true;
-      const p = getPos(e);
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.y);
-    });
-    canvas.addEventListener('pointermove', (e) => {
-      if (!drawing) return;
-      const p = getPos(e);
-      ctx.lineTo(p.x, p.y);
-      ctx.stroke();
-      hasDrawnAnchor = true;
-      document.getElementById('anchorStatusLabel').textContent = 'Drawn Anchor Active';
-    });
-    window.addEventListener('pointerup', () => {
-      if (drawing) {
-        drawing = false;
-        renderPaperSheet();
+    const sampleStatus = document.getElementById('anchorStatusLabel');
+    const samples = [1, 2, 3].map(n => {
+      const slot = document.createElement('div');
+      slot.className = 'sample';
+      slot.innerHTML = `
+        <canvas width="180" height="180" aria-label="Draw sample ${n}"></canvas>
+        <input maxlength="1" placeholder="Auto" aria-label="Character for sample ${n}" autocapitalize="off" autocomplete="off" disabled>
+        <button type="button" aria-label="Clear sample ${n}" disabled>Clear</button>`;
+      document.getElementById('samples').appendChild(slot);
+      const canvas = slot.querySelector('canvas');
+      const label = slot.querySelector('input');
+      const clear = slot.querySelector('button');
+      const ctx = canvas.getContext('2d');
+      const sample = {canvas, label, slot: n, active: false};
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, 180, 180);
+      ctx.strokeStyle = '#0F172A';
+      ctx.lineWidth = 12;
+      ctx.lineCap = 'round';
+      let pointer = null;
+      function point(e) {
+        const rect = canvas.getBoundingClientRect();
+        return [(e.clientX - rect.left) * 180 / rect.width,
+                (e.clientY - rect.top) * 180 / rect.height];
       }
-    });
-
-    document.getElementById('clearAnchorBtn').addEventListener('click', () => {
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      hasDrawnAnchor = false;
-      document.getElementById('anchorStatusLabel').textContent = 'Seed Mode';
-      renderPaperSheet();
+      canvas.onpointerdown = e => {
+        if (pointer !== null) return;
+        clearTimeout(pendingStroke);
+        revision++;
+        pointer = e.pointerId;
+        canvas.setPointerCapture(pointer);
+        const [x, y] = point(e);
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + 0.01, y);
+        ctx.stroke();
+        sample.active = true;
+        clear.disabled = label.disabled = false;
+        label.placeholder = 'Auto';
+        sampleStatus.textContent = 'Drawing…';
+      };
+      canvas.onpointermove = e => {
+        if (pointer !== e.pointerId) return;
+        ctx.lineTo(...point(e));
+        ctx.stroke();
+      };
+      canvas.onlostpointercapture = e => {
+        if (pointer !== e.pointerId) return;
+        pointer = null;
+        pendingStroke = setTimeout(renderPaperSheet, 550);
+      };
+      label.oninput = () => {
+        label.value = label.value.replace(/[^A-Za-z0-9]/g, '');
+        renderPaperSheet();
+      };
+      clear.onclick = () => {
+        ctx.fillRect(0, 0, 180, 180);
+        sample.active = false;
+        label.value = '';
+        label.placeholder = 'Auto';
+        clear.disabled = label.disabled = true;
+        renderPaperSheet();
+      };
+      return sample;
     });
 
     document.getElementById('inscribeBtn').addEventListener('click', renderPaperSheet);
 
     async function renderPaperSheet() {
+      clearTimeout(pendingStroke);
+      const request = ++revision;
+      const active = samples.filter(s => s.active);
+      sampleStatus.textContent = active.length ? 'Matching…' : 'Seed mode';
       const btn = document.getElementById('inscribeBtn');
       const btnLabel = document.getElementById('inscribeBtnLabel');
       const errBanner = document.getElementById('errorBanner');
@@ -936,7 +955,9 @@ Because the paper substrate is an exact geometric preset, switching writer seeds
           style_consistency: parseFloat(consistencySlider.value),
           letter_spacing: parseInt(kerningSlider.value, 10),
           seed: parseInt(seedInput.value || '42', 10),
-          style_image_data_url: hasDrawnAnchor ? canvas.toDataURL('image/png') : null
+          drawings: active.map(s => ({
+            slot: s.slot, image: s.canvas.toDataURL('image/png'), character: s.label.value || null
+          }))
         };
 
         const res = await fetch('/api/render-paper', {
@@ -945,24 +966,30 @@ Because the paper substrate is an exact geometric preset, switching writer seeds
           body: JSON.stringify(payload)
         });
         const data = await res.json();
+        if (request !== revision) return;
         if (!res.ok) {
           throw new Error(data.detail || 'Failed to render paper sheet.');
         }
 
         document.getElementById('paperImage').src = data.image_data_url;
+        document.getElementById('downloadLink').href = data.image_data_url;
         document.getElementById('stageLinesLabel').textContent = data.lines_written + ' / 16';
         document.getElementById('stageGlyphsLabel').textContent = data.characters_written;
         if (data.overflow) {
           errBanner.textContent = "The page is full. Only the visible text will export. Shorten the passage or reduce letter spacing.";
           errBanner.style.display = 'block';
         }
-        if (data.anchored_character) {
-          document.getElementById('anchorStatusLabel').textContent = "Anchored ('" + data.anchored_character + "')";
+        if (active.length) {
+          active.forEach((s, i) => { s.label.placeholder = data.anchored_characters[i]; });
+          sampleStatus.textContent = 'Using ' + data.anchored_characters.join(' · ');
         }
       } catch (err) {
+        if (request !== revision) return;
+        if (active.length) sampleStatus.textContent = 'Check samples';
         errBanner.textContent = err.message;
         errBanner.style.display = 'block';
       } finally {
+        if (request !== revision) return;
         btn.disabled = false;
         btnLabel.textContent = 'Inscribe onto Paper Sheet';
       }
@@ -1000,11 +1027,9 @@ def create_paper_studio_app(service: PaperStudioService | None = None) -> FastAP
     @app.get("/api/initial-paper.png")
     def initial_paper() -> Response:
         gen = svc.get_generator()
-        rec = svc.get_recognizer() if svc.classifier_path.is_file() else None
         default_req = PaperRenderRequest()
         result = render_handwritten_paper(
             generator=gen,
-            recognizer=rec,
             text=default_req.text,
             paper_type=default_req.paper_type,
             ink_color=default_req.ink_color,
@@ -1022,25 +1047,31 @@ def create_paper_studio_app(service: PaperStudioService | None = None) -> FastAP
     @app.post("/api/render-paper", response_class=JSONResponse)
     def api_render_paper(req: PaperRenderRequest) -> JSONResponse:
         gen = svc.get_generator()
-        base_z = None
-        anchored_char: str | None = None
-
-        if req.style_image_data_url:
+        drawings = req.drawings
+        if not drawings and req.style_image_data_url:
+            drawings = [Drawing(image=req.style_image_data_url)]
+        anchors = []
+        characters = []
+        for i, drawing in enumerate(drawings, 1):
             try:
-                drawn_pil = _decode_data_url_to_pil(req.style_image_data_url)
-                recognizer = svc.get_recognizer()
-                rec_res = recognizer.predict(drawn_pil)
-                base_z = gen.encode_style(rec_res.preprocessed_tensor, rec_res.digit)
-                anchored_char = rec_res.character or index_to_char(rec_res.digit, gen.num_classes)
-            except ValueError:
-                # If the reference canvas was blank, fall back to the numeric seed gracefully
-                base_z = None
+                image = _decode_data_url_to_pil(drawing.image)
+                tensor = preprocess_digit_image(image).tensor
+                character = drawing.character
+                if not character:
+                    prediction = svc.get_recognizer().predict(tensor, already_preprocessed=True)
+                    character = prediction.character
+                label = char_to_index(character, num_classes=gen.num_classes)
+            except (ValueError, OSError) as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Clear sample {drawing.slot or i} and draw one complete letter or digit.",
+                ) from exc
+            anchors.append(Anchor(label, tensor))
+            characters.append(character)
 
-        rec = svc.get_recognizer() if svc.classifier_path.is_file() else None
         try:
             rendered = render_handwritten_paper(
                 generator=gen,
-                recognizer=rec,
                 text=req.text,
                 paper_type=req.paper_type,
                 ink_color=req.ink_color,
@@ -1049,7 +1080,7 @@ def create_paper_studio_app(service: PaperStudioService | None = None) -> FastAP
                 letter_spacing=req.letter_spacing,
                 font_size_px=req.font_size_px,
                 seed=req.seed,
-                base_z=base_z,
+                anchors=anchors,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1070,7 +1101,8 @@ def create_paper_studio_app(service: PaperStudioService | None = None) -> FastAP
                 "overflow": rendered.overflow,
                 "temperature": rendered.temperature,
                 "style_consistency": rendered.style_consistency,
-                "anchored_character": anchored_char,
+                "anchored_character": characters[0] if characters else None,
+                "anchored_characters": characters,
             }
         )
 
