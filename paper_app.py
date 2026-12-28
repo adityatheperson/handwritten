@@ -952,6 +952,10 @@ Because the paper substrate is an exact geometric preset, switching writer seeds
         document.getElementById('paperImage').src = data.image_data_url;
         document.getElementById('stageLinesLabel').textContent = data.lines_written + ' / 16';
         document.getElementById('stageGlyphsLabel').textContent = data.characters_written;
+        if (data.overflow) {
+          errBanner.textContent = "The page is full. Only the visible text will export. Shorten the passage or reduce letter spacing.";
+          errBanner.style.display = 'block';
+        }
         if (data.anchored_character) {
           document.getElementById('anchorStatusLabel').textContent = "Anchored ('" + data.anchored_character + "')";
         }
@@ -1063,6 +1067,7 @@ def create_paper_studio_app(service: PaperStudioService | None = None) -> FastAP
                 "ink_color": rendered.ink_color,
                 "lines_written": rendered.lines_written,
                 "characters_written": rendered.characters_written,
+                "overflow": rendered.overflow,
                 "temperature": rendered.temperature,
                 "style_consistency": rendered.style_consistency,
                 "anchored_character": anchored_char,

@@ -6,14 +6,12 @@ and composites 62-class CVAE handwriting aligned to the paper's ruled baselines 
    the CVAE's 32-D latent space (via encoded writer style prototypes + latent offset)
    paired with document-consistent pen-nib thickness, slant shear, x-height ratio, and
    character width proportions.
-2. 100% Intra-Document Pen Consistency: within any single document, Zhang-Suen medial-axis
-   skeletonization + Constant-Radius Pen-Nib Morphological Dilation guarantees every
-   character shares the exact same pen stroke thickness.
+2. Smoothed centerlines painted with a document-wide round nib and tapered tips.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +23,9 @@ from PIL import Image, ImageDraw, ImageFont
 from config import PathConfig
 from data.human_font_dataset import _render_canonical_glyph_28x28, ensure_handwriting_fonts
 from inference.generator import DigitGenerator
+from inference.ink import paint_ink
 from inference.recognizer import DigitRecognizer
+from inference.writing import Glyph, HandMotion, deposit, pair_spacing
 from utils.charmap import char_to_index, get_vocabulary
 
 # 2x Retina canvas dimensions
@@ -146,6 +146,7 @@ class RenderedPaperResult:
     temperature: float
     style_consistency: float
     baselines_y: list[int]
+    overflow: bool = False
 
 
 def _get_encoded_writer_latent_bank(generator: DigitGenerator) -> torch.Tensor | None:
@@ -386,6 +387,7 @@ def _normalize_glyph_with_uniform_nib(
     ch: str,
     profile: WriterHandProfile,
     num_classes: int = 62,
+    rotation: float = 0.0,
 ) -> tuple[np.ndarray, int]:
     """Scale a 28x28 CVAE glyph to the writer's typographic profile, apply writer slant,
     and reconstruct with the writer's constant pen-nib diameter.
@@ -395,8 +397,10 @@ def _normalize_glyph_with_uniform_nib(
         cap_height=profile.cap_height_px,
         x_height_ratio=profile.x_height_ratio,
     )
-    is_dotted_i = (ch == "i") and (num_classes == 47)
-    stem_target_h = int(round(profile.cap_height_px * 0.56)) if is_dotted_i else target_h
+    dotted = ch == "i" or (ch == "j" and num_classes == 62)
+    stem_target_h = target_h
+    if dotted:
+        stem_target_h = round(profile.cap_height_px * profile.x_height_ratio) + descender_offset
 
     arr = raw_tensor_2d.detach().cpu().float().squeeze().numpy()
     peak = float(arr.max())
@@ -411,6 +415,14 @@ def _normalize_glyph_with_uniform_nib(
 
     r0, r1 = int(fg_rows.min()), int(fg_rows.max()) + 1
     c0, c1 = int(fg_cols.min()), int(fg_cols.max()) + 1
+    if dotted and num_classes == 62 and r1 - r0 >= 10:
+        # Decoder blur often merges the dot with the stem. Split at the
+        # upper density valley and place a single nib impression after tracing.
+        rows = arr[r0:r1].max(axis=1)
+        lo, hi = len(rows) // 7, len(rows) // 3
+        split = lo + int(rows[lo:hi].argmin())
+        if rows[split] < rows[:split].max():
+            r0 += split + 1
     cropped = arr[r0:r1, c0:c1]
     raw_h, raw_w = cropped.shape
 
@@ -423,7 +435,7 @@ def _normalize_glyph_with_uniform_nib(
     target_w = max(5, int(round(stem_target_h * aspect)))
 
     slant_pad = int(np.ceil(abs(profile.slant_shear) * stem_target_h)) + 10
-    pad_y = 10
+    pad_y = 16
     crop_t = torch.from_numpy(cropped).float().view(1, 1, raw_h, raw_w)
     up_t = F.interpolate(
         crop_t,
@@ -434,9 +446,12 @@ def _normalize_glyph_with_uniform_nib(
     padded_t = F.pad(up_t, (slant_pad, slant_pad, pad_y, pad_y), mode="constant", value=0.0)
 
     # Apply the writer's coherent horizontal slant shear
-    if abs(profile.slant_shear) > 0.01:
+    if abs(profile.slant_shear) > 0.01 or rotation:
+        ratio = padded_t.shape[-1] / padded_t.shape[-2]
+        # Small-angle inverse rotation in normalized grid coordinates.
+        shear = profile.slant_shear + rotation / ratio
         theta = torch.tensor(
-            [[[1.0, profile.slant_shear, 0.0], [0.0, 1.0, 0.0]]],
+            [[[1.0, shear, 0.0], [-rotation * ratio, 1.0, 0.0]]],
             dtype=torch.float32,
         )
         grid = F.affine_grid(theta, padded_t.size(), align_corners=False)
@@ -458,35 +473,25 @@ def _normalize_glyph_with_uniform_nib(
     if s_max > 1e-4:
         smoothed = smoothed / s_max
 
-    binary_mask = (smoothed >= 0.24).float()
-    skeleton = _zhang_suen_skeleton_2d(binary_mask)
+    # Lower the cutoff modestly for faint strokes, while keeping strong
+    # strokes narrow enough to retain openings and counters.
+    density = smoothed[0, 0].numpy()
+    local_peak = F.max_pool2d(smoothed, 9, stride=1, padding=4)
+    # The lower opening of e tends to fill in at the standard cutoff.
+    cutoff = (0.33 * local_peak).clamp(min=0.22)
+    if ch == "e":
+        cutoff = 0.43
+    binary_mask = (smoothed >= cutoff).float()
+    skeleton = _zhang_suen_skeleton_2d(binary_mask)[0, 0].numpy().astype(bool)
+    if dotted and skeleton.any():
+        top = int(np.nonzero(skeleton)[0].min())
+        gap = max(7, round(profile.cap_height_px * 0.16))
+        col = round(np.flatnonzero(skeleton[top]).mean() + profile.slant_shear * gap)
+        skeleton[top - gap, np.clip(col, 0, skeleton.shape[1] - 1)] = True
 
-    if is_dotted_i:
-        tittle_gap = max(7, int(round(profile.cap_height_px * 0.16)))
-        skeleton = F.pad(skeleton, (0, 0, tittle_gap, 0), mode="constant", value=0.0)
-        skel_np = skeleton.squeeze().numpy()
-        sr, sc = np.where(skel_np > 0.5)
-        if sr.size > 0 and sc.size > 0:
-            top_row = int(sr.min())
-            top_cols = sc[sr == top_row]
-            dot_c = int(round(float(top_cols.mean())))
-            dot_r = max(3, top_row - max(6, int(round(profile.cap_height_px * 0.14))))
-            skeleton[0, 0, dot_r, dot_c] = 1.0
-
-    # Reconstruct stroke with THIS writer's constant pen-nib radius across the entire document
-    uniform_stroke = _dilate_skeleton_with_pen_nib(skeleton, nib_radius=profile.nib_radius)
-
-    g_edge = torch.tensor([0.20, 0.60, 0.20], dtype=torch.float32)
-    feathered = F.conv2d(
-        F.pad(uniform_stroke, (0, 0, 1, 1), mode="replicate"),
-        g_edge.view(1, 1, 3, 1),
+    out_np = paint_ink(
+        skeleton, density, profile.nib_radius, prune_spurs=ch in "MWNVvw"
     )
-    feathered = F.conv2d(
-        F.pad(feathered, (1, 1, 0, 0), mode="replicate"),
-        g_edge.view(1, 1, 1, 3),
-    )
-
-    out_np = feathered.squeeze().numpy()
     active_r, active_c = np.where(out_np > 0.04)
     if active_r.size > 0 and active_c.size > 0:
         ar0 = max(0, int(active_r.min()) - 1)
@@ -561,7 +566,7 @@ def render_handwritten_paper(
     output_path: str | Path | None = None,
 ) -> RenderedPaperResult:
     """Synthesize multi-line handwritten text with distinct per-seed writer personalities
-    and 100% uniform intra-document pen-nib stroke thickness.
+    and a consistent pen nib across the document.
     """
     if paper_type not in PAPER_PRESETS:
         raise ValueError(
@@ -669,12 +674,15 @@ def render_handwritten_paper(
     )
     selected_tensors = decoded.tensors
 
+    motion_seed, ink_seed = np.random.SeedSequence(seed).spawn(2)
+    motion = HandMotion(np.random.default_rng(motion_seed), style_consistency)
+    ink_rng = np.random.default_rng(ink_seed)
     decoded_cursor = 0
-    paragraphs_words: list[list[list[tuple[str, np.ndarray, int]]]] = []
+    paragraphs_words: list[list[list[Glyph]]] = []
 
     for para in raw_paragraphs:
-        words_in_para: list[list[tuple[str, np.ndarray, int]]] = []
-        current_word: list[tuple[str, np.ndarray, int]] = []
+        words_in_para: list[list[Glyph]] = []
+        current_word: list[Glyph] = []
 
         for ch in para:
             if ch in (" ", "\t"):
@@ -686,100 +694,69 @@ def render_handwritten_paper(
             is_emnist_char = (generator.num_classes <= 10 and ch.isdigit()) or (
                 generator.num_classes > 10 and ch.isalnum()
             )
+            if not is_emnist_char and ch not in SUPPORTED_PUNCTUATION:
+                continue
+            drift, height, tilt, pace, width = motion.step()
             if is_emnist_char:
-                raw_tensor = selected_tensors[decoded_cursor]
-                decoded_cursor += 1
+                # Vary the input geometry before tracing to preserve the writer's nib.
+                local = replace(
+                    profile,
+                    cap_height_px=round(profile.cap_height_px * (1 + 0.048 * height)),
+                    slant_shear=profile.slant_shear + 0.045 * tilt,
+                    width_scale=profile.width_scale * (1 + 0.052 * width),
+                )
                 cropped, descender = _normalize_glyph_with_uniform_nib(
-                    raw_tensor_2d=raw_tensor,
-                    ch=ch,
-                    profile=profile,
-                    num_classes=generator.num_classes,
+                    selected_tensors[decoded_cursor], ch, local, generator.num_classes,
+                    rotation=0.042 * tilt,
                 )
-                current_word.append((ch, cropped, descender))
-            elif ch in SUPPORTED_PUNCTUATION:
-                punct_arr, punct_offset = _synthesize_punctuation_glyph(
-                    ch=ch,
-                    cap_height=profile.cap_height_px,
-                    nib_radius=profile.nib_radius,
+                decoded_cursor += 1
+            else:
+                cropped, descender = _synthesize_punctuation_glyph(
+                    ch, profile.cap_height_px, profile.nib_radius
                 )
-                current_word.append((ch, punct_arr, punct_offset))
+            bottom = descender + round(drift * (1.4 + profile.baseline_wave_px))
+            current_word.append(Glyph(ch, cropped, bottom, pace))
 
         if current_word:
             words_in_para.append(current_word)
         paragraphs_words.append(words_in_para)
 
-    rng = np.random.default_rng(seed if seed is not None else 42)
-    eff_spacing = max(1, int(round(letter_spacing * profile.width_scale)))
-    space_advance = max(18, int(round(profile.cap_height_px * 0.44 * profile.width_scale)))
+    spacing = letter_spacing * profile.width_scale
+    space = max(18, round(profile.cap_height_px * 0.39 * profile.width_scale))
     line_idx = 0
-    lines_with_ink = 0
-
-    for words_in_para in paragraphs_words:
-        if line_idx >= MAX_LINES:
-            break
-
-        if not words_in_para:
-            line_idx += 1
-            continue
-
-        cursor_x = TEXT_START_X
-        line_has_ink = False
-
-        for w_idx, word in enumerate(words_in_para):
-            word_width = 0
-            for idx_in_w, (ch, cropped, _) in enumerate(word):
-                gw = cropped.shape[1]
-                word_width += gw
-                if idx_in_w < len(word) - 1:
-                    word_width += eff_spacing
-
-            if cursor_x > TEXT_START_X and (cursor_x + word_width > TEXT_MAX_X):
-                if line_has_ink:
-                    lines_with_ink += 1
+    occupied = set()
+    written = 0
+    marks = 0
+    for paragraph in paragraphs_words:
+        cursor = TEXT_START_X
+        for word in paragraph:
+            if line_idx >= MAX_LINES:
+                break
+            gaps = [0] + [pair_spacing(a, b, spacing) for a, b in zip(word, word[1:])]
+            word_width = sum(g.mask.shape[1] for g in word) + sum(gaps)
+            if cursor > TEXT_START_X and cursor + word_width > TEXT_MAX_X:
                 line_idx += 1
+                cursor = TEXT_START_X
+
+            for glyph, gap in zip(word, gaps):
+                h, w = glyph.mask.shape
+                cursor += gap
+                if cursor + w > TEXT_MAX_X:
+                    line_idx += 1
+                    cursor = TEXT_START_X
                 if line_idx >= MAX_LINES:
                     break
-                cursor_x = TEXT_START_X
-                line_has_ink = False
-
-            baseline_y = HEADER_TOP_Y + (line_idx + 1) * LINE_PITCH
-            word_wave = int(
-                round(np.sin((line_idx * 3 + w_idx) * 0.9) * profile.baseline_wave_px)
-            )
-
-            for ch, cropped, v_offset in word:
-                gh, gw = cropped.shape
-                if cursor_x + gw > TEXT_MAX_X:
-                    if line_has_ink:
-                        lines_with_ink += 1
-                    line_idx += 1
-                    if line_idx >= MAX_LINES:
-                        break
-                    baseline_y = HEADER_TOP_Y + (line_idx + 1) * LINE_PITCH
-                    cursor_x = TEXT_START_X
-                    line_has_ink = False
-
-                jitter_y = int(rng.integers(-1, 2)) + word_wave
-                y_bottom = min(SHEET_HEIGHT - 4, baseline_y - 2 + v_offset + jitter_y)
-                y_top = max(4, y_bottom - gh)
-                actual_h = y_bottom - y_top
-                if actual_h <= 0:
-                    continue
-
-                glyph_slice = cropped[:actual_h, :]
-                alpha = np.clip(glyph_slice * ink_opacity, 0.0, 1.0)[:, :, None]
-
-                patch = sheet_arr[y_top:y_bottom, cursor_x : cursor_x + gw, :]
-                sheet_arr[y_top:y_bottom, cursor_x : cursor_x + gw, :] = (
-                    patch * (1.0 - alpha) + ink_rgb * alpha
-                )
-                line_has_ink = True
-                cursor_x += gw + eff_spacing
-
-            cursor_x += space_advance + eff_spacing
-
-        if line_has_ink:
-            lines_with_ink += 1
+                bottom = baselines_y[line_idx] - 2 + glyph.bottom
+                alpha = deposit(
+                    glyph.mask, ink_color, ink_opacity, profile.nib_radius, ink_rng
+                )[:, :, None]
+                patch = sheet_arr[bottom - h:bottom, cursor:cursor + w]
+                patch[:] = patch * (1 - alpha) + ink_rgb * alpha
+                occupied.add(line_idx)
+                written += int(glyph.character.isalnum())
+                marks += 1
+                cursor += w
+            cursor += space + round(spacing + 3 * word[-1].pace)
         line_idx += 1
 
     final_img = Image.fromarray(np.clip(sheet_arr, 0.0, 255.0).round().astype(np.uint8), mode="RGB")
@@ -792,8 +769,9 @@ def render_handwritten_paper(
         image=final_img,
         paper_type=paper_type,
         ink_color=ink_color,
-        lines_written=lines_with_ink,
-        characters_written=total_glyphs,
+        lines_written=len(occupied),
+        characters_written=written,
+        overflow=marks < sum(len(w) for para in paragraphs_words for w in para),
         temperature=temperature,
         style_consistency=style_consistency,
         baselines_y=baselines_y,
